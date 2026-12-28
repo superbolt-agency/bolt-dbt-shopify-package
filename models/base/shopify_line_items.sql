@@ -37,8 +37,7 @@
 {%- set fulfillment_raw_tables = dbt_utils.get_relations_by_pattern('shopify_raw%', 'fulfillment') -%}
 {%- set has_fulfillment = (fulfillment_order_line_raw_tables | length > 0) and (fulfillment_raw_tables | length > 0) -%}
 
-{#- Line discounts live in two places: order_line.total_discount misses most code and automatic discounts, and discount_allocation
-    (complete) stopped syncing on 2026-06-25 and does not exist for every client. Use the larger of the two. -#}
+{#- total_discount misses most code discounts; discount_allocation stopped on 2026-06-25 and not every client has it. Use the larger. -#}
 {%- set discount_allocation_raw_tables = dbt_utils.get_relations_by_pattern('shopify_raw%', 'discount_allocation') -%}
 {%- set has_discount_allocation = discount_allocation_raw_tables | length > 0 -%}
 WITH order_line_raw_data AS 
@@ -106,13 +105,11 @@ WITH order_line_raw_data AS
     )
     {%- endif %}
 
-    -- Which lines are products the customer chose. Shipping protection, carbon offsets, fees, deposits, memberships and
-    -- downloads do not ship; samples and gifts have no price or are fully discounted (some are charged $0.01).
-    -- product_id is not used: it is also null for real products that were deleted from the store.
+    -- real products only: no gift cards, fees, shipping protection, samples or free gifts
     ,product_candidates AS
-    (SELECT order_id, order_line_id, index,
+    (SELECT order_id, order_line_id, index, price,
         price - COALESCE(GREATEST(COALESCE(line_total_discount,0)
-            {%- if has_discount_allocation %}, COALESCE(allocated_discount,0){% endif %}) / NULLIF(quantity,0), 0) >= 1 as is_paid
+            {%- if has_discount_allocation %}, COALESCE(allocated_discount,0){% endif %}) / NULLIF(quantity,0), 0) as net_price
     FROM items
     {%- if has_discount_allocation %}
     LEFT JOIN line_discount USING(order_line_id)
@@ -120,17 +117,16 @@ WITH order_line_raw_data AS
     WHERE COALESCE(gift_card, false) = false
     AND COALESCE(requires_shipping, true) = true
     AND price >= 1
-    AND COALESCE(product_title,'') !~* '{{ var("non_product_titles") }}'
+    AND COALESCE(product_title,'') !~* '^(gift wrap|gift note|shipping labels?)$'
     ),
 
-    -- A fully discounted line only counts when nothing in the order was paid (a rental with the first month free, a 100% code).
+    -- a free line only counts when nothing in the order was paid (e.g. a rental with the first month free)
     products AS
     (SELECT order_line_id,
-        ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY index, order_line_id) as product_index
-    FROM
-        (SELECT *, MAX(CASE WHEN is_paid THEN 1 ELSE 0 END) OVER (PARTITION BY order_id) as has_paid_product
-        FROM product_candidates)
-    WHERE is_paid OR has_paid_product = 0
+        ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY index, order_line_id) as product_index,
+        ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY net_price DESC, price DESC, index, order_line_id) as product_price_rank
+    FROM (SELECT *, MAX(net_price) OVER (PARTITION BY order_id) as max_net_price FROM product_candidates)
+    WHERE net_price >= 1 OR max_net_price < 1
     )
 
 SELECT *,
