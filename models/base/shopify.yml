@@ -40,6 +40,13 @@ models:
           - not_null
   - name: shopify_daily_sales_by_order_line_item
     columns:
+      - name: index
+        description: Position of the line in the Shopify order (1-based). Shopify does not document what sets it, so it is "listed first", not "added to cart first".
+      - name: product_index
+        description: >
+          Position among the order's real products (1 = first product). Null when the line is not a product: gift card, does not
+          ship, list price under 1, title in var non_product_titles, or fully discounted while another product in the order was paid.
+          First product = customer_order_index = 1 AND product_index = 1. An order without products has no product_index.
       - name: unique_key
         tests:
           - unique

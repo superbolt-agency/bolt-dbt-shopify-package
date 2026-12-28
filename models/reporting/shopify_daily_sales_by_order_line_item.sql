@@ -48,6 +48,8 @@ WITH orders AS
         variant_title,
         item_title,
         index,
+        -- position among the order's real products: 1 = first product, null = not a product (see shopify_line_items)
+        product_index,
         gift_card,
         price,
         quantity,
