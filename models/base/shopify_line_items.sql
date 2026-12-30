@@ -16,7 +16,9 @@
     "fulfillable_quantity",
     "fulfillment_status",
     "gift_card",
-    "index"
+    "index",
+    "requires_shipping",
+    "total_discount"
 ] -%}
 {%- set item_refund_selected_fields = [
     "order_line_id",
@@ -34,6 +36,10 @@
 {%- set fulfillment_order_line_raw_tables = dbt_utils.get_relations_by_pattern('shopify_raw%', 'fulfillment_order_line') -%}
 {%- set fulfillment_raw_tables = dbt_utils.get_relations_by_pattern('shopify_raw%', 'fulfillment') -%}
 {%- set has_fulfillment = (fulfillment_order_line_raw_tables | length > 0) and (fulfillment_raw_tables | length > 0) -%}
+
+{#- total_discount misses most code discounts; discount_allocation stopped on 2026-06-25 and not every client has it. Use the larger. -#}
+{%- set discount_allocation_raw_tables = dbt_utils.get_relations_by_pattern('shopify_raw%', 'discount_allocation') -%}
+{%- set has_discount_allocation = discount_allocation_raw_tables | length > 0 -%}
 WITH order_line_raw_data AS 
     ({{ dbt_utils.union_relations(relations = order_line_raw_tables) }}),
     items AS 
@@ -91,12 +97,45 @@ WITH order_line_raw_data AS
     )
     {%- endif %}
 
+    {%- if has_discount_allocation %}
+    ,line_discount AS
+    (SELECT order_line_id, SUM(amount) as allocated_discount
+    FROM ({{ dbt_utils.union_relations(relations = discount_allocation_raw_tables) }})
+    GROUP BY 1
+    )
+    {%- endif %}
+
+    -- real products only: no gift cards, fees, shipping protection, samples or free gifts
+    ,product_candidates AS
+    (SELECT order_id, order_line_id, index, price,
+        price - COALESCE(GREATEST(COALESCE(line_total_discount,0)
+            {%- if has_discount_allocation %}, COALESCE(allocated_discount,0){% endif %}) / NULLIF(quantity,0), 0) as net_price
+    FROM items
+    {%- if has_discount_allocation %}
+    LEFT JOIN line_discount USING(order_line_id)
+    {%- endif %}
+    WHERE COALESCE(gift_card, false) = false
+    AND COALESCE(requires_shipping, true) = true
+    AND price >= 1
+    AND COALESCE(product_title,'') !~* '^(gift wrap|gift note|shipping labels?)$'
+    ),
+
+    -- a free line only counts when nothing in the order was paid (e.g. a rental with the first month free)
+    products AS
+    (SELECT order_line_id,
+        ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY index, order_line_id) as product_index,
+        ROW_NUMBER() OVER (PARTITION BY order_id ORDER BY net_price DESC, price DESC, index, order_line_id) as product_price_rank
+    FROM (SELECT *, MAX(net_price) OVER (PARTITION BY order_id) as max_net_price FROM product_candidates)
+    WHERE net_price >= 1 OR max_net_price < 1
+    )
+
 SELECT *,
     quantity - refund_quantity as net_quantity,
     price * quantity - refund_subtotal as net_subtotal,
     order_line_id as unique_key
 FROM items
 LEFT JOIN refund USING(order_line_id)
+LEFT JOIN products USING(order_line_id)
 {%- if has_fulfillment %}
 LEFT JOIN fulfillment_lines USING(order_line_id)
 {%- endif %}

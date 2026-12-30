@@ -40,6 +40,10 @@ models:
           - not_null
   - name: shopify_daily_sales_by_order_line_item
     columns:
+      - name: product_index
+        description: Order of the line among the order's real products (1 = first). Null = not a product (gift card, fee, sample, free gift).
+      - name: product_price_rank
+        description: Same lines as product_index, ranked by net unit price (1 = main product).
       - name: unique_key
         tests:
           - unique

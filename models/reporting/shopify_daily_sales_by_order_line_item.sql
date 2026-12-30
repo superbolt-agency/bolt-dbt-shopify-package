@@ -48,6 +48,8 @@ WITH orders AS
         variant_title,
         item_title,
         index,
+        product_index,
+        product_price_rank,
         gift_card,
         price,
         quantity,
